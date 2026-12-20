@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+umask 077
+cd "$SLURM_SUBMIT_DIR"
+module load cpu
+: "${HPC_RUN:?}" "${BENCHMARK_ROOT:?}"
+ulimit -s 65536
+unset RH_PANEL RH_PROFILE RH_DUMP_SOLUTION RH_SOLVE RH_LOOKAHEAD RH_BIN RH_NETLIB_FIXTURE GPU_BUILD SRC_DIR
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 DARSHAN_DISABLE=1
+export DATA="$HPC_RUN/data"
+mkdir -p "$DATA"

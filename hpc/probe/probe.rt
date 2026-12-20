@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// One HPL panel row after the multiplier has been computed. Keep the
+// repetitions here so short rows pay the C adapter cost only once per batch.
+// Both pointers must cover n doubles. They may overlap, with each iteration
+// reading the result of all earlier stores in increasing column order.
+#[unsafe(no_mangle)]
+pub extern "C" fn rh_update(row: *mut f64, pivot: *const f64, n: usize, reps: usize, scale: f64) {
+    let mut r = 0usize;
+    while r < reps {
+        let mut j = 0usize;
+        while j < n {
+            unsafe {
+                *row.add(j) = *row.add(j) - scale * *pivot.add(j);
+            }
+            j += 1;
+        }
+        r += 1;
+    }
+}

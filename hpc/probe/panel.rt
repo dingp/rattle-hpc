@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// Local work at one pivot. The harness supplies disjoint buffers, 2 <= len <= stride.
+// A unit pivot keeps repeated passes exactly checkable while exercising the division.
+#[unsafe(no_mangle)]
+pub extern "C" fn rh_scan(base: *mut f64, buf: *const f64, rows: usize, stride: usize,
+                         len: usize, reps: usize) -> usize {
+    let a = unsafe { core::slice::from_raw_parts_mut(base, rows * stride) };
+    let pivot = unsafe { core::slice::from_raw_parts(buf, len) };
+    let mut rep = 0usize;
+    let mut selected = rows;
+    while rep < reps {
+        selected = rows;
+        let mut best = 0.0;
+        let mut i = 0usize;
+        while i < rows {
+            let pos = i * stride;
+            let scale = a[pos] / pivot[0];
+            a[pos] = scale;
+            a[pos + 1] -= scale * pivot[1];
+            let value = a[pos + 1].abs();
+            if !value.is_finite() {
+                best = f64::INFINITY;
+                selected = rows;
+            } else if value > best {
+                best = value;
+                selected = i;
+            }
+            let mut j = 2usize;
+            while j < len {
+                a[pos + j] -= scale * pivot[j];
+                j += 1;
+            }
+            i += 1;
+        }
+        rep += 1;
+    }
+    selected
+}

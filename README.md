@@ -1,4 +1,12 @@
-# Rattle
+# Rattle HPC
+
+This independent research fork of [Anthropic Rattle](https://github.com/anthropics/rattle)
+tests an opt-in Zen 3 vectorization rule on Perlmutter.
+Start with the [HPL and OSU findings](hpc/REPORT.md), the
+[experiment and build guide](hpc/README.md) or the [study plan](hpc/PLAN.md).
+The generic compiler behavior remains the default.
+
+## Original Rattle README
 
 Research preview. Not maintained and not accepting contributions.
 

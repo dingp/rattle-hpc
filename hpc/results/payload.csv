@@ -1,0 +1,11 @@
+variant,mode,ranks,irregular_limit,corruption
+upstream,ibcast,4,PASS,REJECTED
+upstream,iallreduce,4,PASS,REJECTED
+upstream,multi_lat,4,PASS,REJECTED
+upstream,put_latency,2,PASS,REJECTED
+upstream,get_latency,2,PASS,REJECTED
+zen3,ibcast,4,PASS,REJECTED
+zen3,iallreduce,4,PASS,REJECTED
+zen3,multi_lat,4,PASS,REJECTED
+zen3,put_latency,2,PASS,REJECTED
+zen3,get_latency,2,PASS,REJECTED

@@ -1,0 +1,23 @@
+pair,variant,panel,solve,lookahead,targets,status
+O0-base,upstream,blocked,scalar,0,hpl osu,PASS
+O0-base,zen3,blocked,scalar,0,hpl osu,PASS
+O1-dev,upstream,blocked,scalar,0,hpl osu,PASS
+O1-dev,zen3,blocked,scalar,0,hpl osu,PASS
+O2-dev,upstream,blocked,scalar,0,hpl osu,PASS
+O2-dev,zen3,blocked,scalar,0,hpl osu,PASS
+O2-o3,upstream,blocked,scalar,0,hpl osu,PASS
+O2-o3,zen3,blocked,scalar,0,hpl osu,PASS
+O3-base,upstream,blocked,scalar,0,hpl osu,PASS
+O3-base,zen3,blocked,scalar,0,hpl osu,PASS
+O3-dev,upstream,blocked,scalar,0,hpl osu,PASS
+O3-dev,zen3,blocked,scalar,0,hpl osu,PASS
+O3-o3,upstream,blocked,blas,1,hpl,PASS
+O3-o3,upstream,blocked,scalar,0,hpl osu,PASS
+O3-o3,upstream,classic,scalar,0,hpl,PASS
+O3-o3,zen3,blocked,blas,1,hpl,PASS
+O3-o3,zen3,blocked,scalar,0,hpl osu,PASS
+O3-o3,zen3,classic,scalar,0,hpl,PASS
+O3-whole,upstream,blocked,scalar,0,hpl osu,PASS
+O3-whole,zen3,blocked,scalar,0,hpl osu,PASS
+lto-whole,upstream,blocked,scalar,0,hpl osu,PASS
+lto-whole,zen3,blocked,scalar,0,hpl osu,PASS

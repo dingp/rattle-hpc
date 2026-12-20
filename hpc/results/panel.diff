@@ -1,0 +1,9 @@
+@@ -1227,7 +1227,7 @@
+   6094c3:	mov    %rdi,-0x30(%rsp)
+   6094c8:	mov    %rax,-0x28(%rsp)
+   6094cd:	mov    %r8,%rax
+-  6094d0:	cmp    $0x4,%r8
++  6094d0:	cmp    $0x8,%r8
+   6094d4:	jb     609640 <panel::rh_scan+0x390>
+   6094da:	lea    0x10(%rbx,%rcx,8),%r10
+   6094df:	mov    %r10,%rdi

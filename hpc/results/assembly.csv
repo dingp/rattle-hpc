@@ -1,0 +1,10 @@
+pair,program,function,address,upstream,zen3
+O2-o3,hpl,hpl::rh_hpl,40d991,"cmp $0x4,%r12","cmp $0x8,%r12"
+O2-o3,hpl,hpl::panel::factor_one,41652d,"cmp $0x4,%rsi","cmp $0x8,%rsi"
+O3-o3,hpl,hpl::rh_hpl,40d991,"cmp $0x4,%r12","cmp $0x8,%r12"
+O3-o3,hpl,hpl::panel::factor_one,41652d,"cmp $0x4,%rsi","cmp $0x8,%rsi"
+O3-o3,probe,probe::rh_update,409047,"cmp $0x4,%rdx","cmp $0x8,%rdx"
+O3-whole,hpl,hpl::rh_hpl,40c6e1,"cmp $0x4,%r12","cmp $0x8,%r12"
+O3-whole,hpl,hpl::panel::factor_one,41652d,"cmp $0x4,%rsi","cmp $0x8,%rsi"
+lto-whole,hpl,hpl::rh_hpl,40c6e1,"cmp $0x4,%r12","cmp $0x8,%r12"
+lto-whole,hpl,hpl::panel::factor_one,41652d,"cmp $0x4,%rsi","cmp $0x8,%rsi"
