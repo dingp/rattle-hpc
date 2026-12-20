@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Omit jumps to the following block and reuse live comparison flags.
+
+use super::{term, test};
+use ids::Run;
+use machine::Width;
+use mid::{Cond, FloatCond, Inst, Operand, Term, Test};
+use o3_graph::Graph;
+
+// Each pair is a condition and its logical complement, including unordered
+// float inputs. Keep these in sync with the flags produced by super::test.
+fn condition(t: Test, invert: bool) -> &'static str {
+    let (normal, opposite) = match t {
+        Test::Int { cond, .. } => match cond {
+            Cond::Eq => ("eq", "ne"),
+            Cond::Ne => ("ne", "eq"),
+            Cond::Ult => ("lo", "hs"),
+            Cond::Ule => ("ls", "hi"),
+            Cond::Ugt => ("hi", "ls"),
+            Cond::Uge => ("hs", "lo"),
+            Cond::Slt => ("lt", "ge"),
+            Cond::Sle => ("le", "gt"),
+            Cond::Sgt => ("gt", "le"),
+            Cond::Sge => ("ge", "lt"),
+        }
+        Test::Float { cond, .. } => match cond {
+            FloatCond::Eq => ("eq", "ne"),
+            FloatCond::Ne => ("ne", "eq"),
+            FloatCond::Lt => ("mi", "pl"),
+            FloatCond::Le => ("ls", "hi"),
+        }
+    };
+    if invert { opposite } else { normal }
+}
+
+// The exact suffix Set D, Move E rD, Branch (E:u8 != 0) leaves the Set's
+// comparison in NZCV. CSET writes 0 or 1. The following slot stores, loads,
+// register moves and MOVZ/MOVK offset materialization all preserve NZCV.
+fn previous(g: &Graph, run: Run, t: Test) -> Option<Test> {
+    if run.len < 2 { return None; }
+    let end = (run.first + run.len) as usize;
+    let branch_reg = match t {
+        Test::Int {
+            cond: Cond::Ne, w: Width::W8,
+            lhs: Operand::Reg { reg }, rhs: Operand::Imm { bits: 0 },
+        } => reg.id,
+        _ => return None,
+    };
+    let copied = match g.instructions[end - 1] {
+        Inst::Move { dst, src: Operand::Reg { reg } } => {
+            if dst.id != branch_reg { return None; }
+            reg.id
+        }
+        _ => return None,
+    };
+    match g.instructions[end - 2] {
+        Inst::Set { test: original, dst } => {
+            if dst.id == copied { Some(original) } else { None }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn emit(out: &mut String, g: &Graph, id: u64, index: usize) {
+    let block = g.blocks[index];
+    let next = index + 1;
+    match block.term {
+        Term::Jump { to } => {
+            if to.id as usize != next {
+                term(out, g, id, block.term);
+            }
+        }
+        Term::Branch { test: t, yes, no } => {
+            let predicate = match previous(g, block.insts, t) {
+                Some(original) => original,
+                None => {
+                    test(out, t);
+                    t
+                }
+            };
+            if yes.id as usize == next {
+                out.push_str(&format!("b.{} .L{}_{}\n", condition(predicate, true), id, no.id));
+            } else {
+                out.push_str(&format!("b.{} .L{}_{}\n", condition(predicate, false), id, yes.id));
+                if no.id as usize != next {
+                    out.push_str(&format!("b .L{}_{}\n", id, no.id));
+                }
+            }
+        }
+        _ => term(out, g, id, block.term),
+    }
+}

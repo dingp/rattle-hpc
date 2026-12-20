@@ -1,2 +1,20 @@
 __pycache__/
 **/__pycache__/
+
+# Keep local Arm compiler exports and benchmark output out of source control.
+/arm/graphs/
+/aarch64/graphs/
+/aarch64/assembly/
+/arm/results/
+/aarch64/results/
+/native/results/
+/scale/results/
+/scale/measurements/
+/arm/REPORT.md
+/aarch64/REPORT.md
+/native/REPORT.md
+/scale/REPORT.md
+/arm/*.log
+/aarch64/*.log
+/native/*.log
+/scale/*.log

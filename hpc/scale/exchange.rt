@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+// Verification overlay for the pinned OSU source. Each pair of ranks gets
+// four base-251 digits. Keep zero reserved for untouched receive buffers.
+fn pattern(phase: usize, source: usize, slot: usize, offset: usize) -> u8 {
+    let index = (phase + offset) % 4;
+    let id = if index < 2 { source } else { slot };
+    let digit = if index % 2 == 0 { id % 251 } else { id / 251 };
+    (1 + (digit + offset) % 251) as u8
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rh_osu(rank: usize, np: usize, kind: usize, max_bytes: usize,
+                         iterations: usize, warmups: usize, window: usize) -> i32 {
+    if np > 251 * 251 || kind < GATHER || kind > ALLTOALL || max_bytes < 4 { return 2; }
+    // Each phase sweeps powers of two through its limit. Sizes >= 4 need
+    // just phase zero, size 2 needs phases 0 and 2, size 1 needs all four.
+    let mut phase = 0usize;
+    while phase < 4 {
+        let limit = if phase == 0 { max_bytes } else if phase == 2 { 2 } else { 1 };
+        let status = run_phase(phase, rank, np, kind, limit, iterations, warmups, window);
+        if status != 0 { return status; }
+        phase += 1;
+    }
+    0
+}

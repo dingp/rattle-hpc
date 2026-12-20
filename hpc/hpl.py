@@ -16,15 +16,16 @@ import levels
 import methods
 import panels
 
-variants = ('reference', 'upstream', 'zen3')
+VARIANTS = ('reference', 'upstream', 'zen3')
 phases = ('select', 'swap', 'pivot_bcast', 'eliminate', 'pack', 'pivots',
           'lower_bcast', 'trsm', 'upper_bcast', 'gemm', 'solve')
 
 
-def run(work, pair, case, variant, panel, solve, depth, profiling):
+def run(work, pair, case, variant, panel, solve, depth, profiling, threads_per_core=2):
     n, nb, p, q = case
+    cpus = threads_per_core * (2 if depth else 1)
     command = ['srun', '-N2', '-n', str(p*q), '--ntasks-per-node=' + str(p*q//2),
-               '-c4' if depth else '-c2', '--cpu-bind=cores', '--distribution=block:block',
+               '-c' + str(cpus), '--cpu-bind=cores', '--distribution=block:block',
                '--kill-on-bad-exit=1']
     env = os.environ.copy()
     if variant == 'reference':
@@ -66,19 +67,19 @@ def run(work, pair, case, variant, panel, solve, depth, profiling):
     return totals
 
 
-def cases(study):
+def cases(study, pairs=levels.PAIRS, release='O3-o3'):
     if study == 'levels':
-        for pair in levels.PAIRS:
+        for pair in pairs:
             yield pair, (4096, 64, 2, 4), 'blocked', 'scalar', 0, False, 3
     else:
         for case in methods.CASES:
-            yield 'O3-o3', case, 'blocked', 'blas', 1, False, 6
+            yield release, case, 'blocked', 'blas', 1, False, 6
         for panel in ('blocked', 'classic'):
             for profile in (False, True):
-                yield 'O3-o3', (4096, 64, 2, 4), panel, 'scalar', 0, profile, 6
+                yield release, (4096, 64, 2, 4), panel, 'scalar', 0, profile, 6
 
 
-def orders(three, trials):
+def orders(three, trials, variants=VARIANTS):
     if not three:
         return [variants[1:], variants[:0:-1]] * (trials // 2)
     if trials == 3:
@@ -86,7 +87,7 @@ def orders(three, trials):
     return list(itertools.permutations(variants))
 
 
-def main(study):
+def main(study, *, variants=VARIANTS, pairs=levels.PAIRS, release='O3-o3', threads_per_core=2):
     if study not in ('levels', 'study', 'replicate') or os.environ.get('SLURM_JOB_NUM_NODES') != '2':
         raise ValueError('expected a two-node study or levels allocation')
     work = apps.parent / ('runs-' + os.environ['SLURM_JOB_ID'])
@@ -95,10 +96,10 @@ def main(study):
     with output.open('x') as f:
         writer = csv.writer(f, lineterminator='\n')
         writer.writerow('pair n nb p q panel solve depth trial position variant seconds gflops residual swaps phase mean_s max_s'.split())
-        for pair, case, panel, solver, depth, profile, trials in cases(study):
+        for pair, case, panel, solver, depth, profile, trials in cases(study, pairs, release):
             # Netlib shares the same baseline for both depth-zero runs.
             three = not profile and panel != 'classic'
-            sequence = orders(three, trials)
+            sequence = orders(three, trials, variants)
             if study == 'replicate':
                 sequence.reverse()
             for trial, order in enumerate(sequence, 1):
@@ -106,7 +107,8 @@ def main(study):
                 for position, variant in enumerate(order, 1):
                     args = [pair, *case, panel, solver, depth, trial, position, variant]
                     print('BEGIN', *args, profile)
-                    values = run(work, pair, case, variant, panel, solver, depth, profile)
+                    values = run(work, pair, case, variant, panel, solver, depth, profile,
+                                 threads_per_core)
                     if profile:
                         for phase in phases:
                             writer.writerow(args + ['', '', '', '', phase, *values[phase]])

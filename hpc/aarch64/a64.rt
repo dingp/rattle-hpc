@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: Apache-2.0
+//! An opt-in AArch64 selector running inside the Rattle host compiler.
+//! The ordinary x86 object is ignored. Each complete Arm function is written
+//! alongside its input graph so the packager can verify the original inputs.
+
+mod abi;
+mod branch;
+mod select;
+
+use machine::{Float, Scale, Width};
+use mid::{Addr, Base, Cond, FloatCond, Index, Inst, Operand, Otherwise, Term, Test};
+use o3_graph::{Graph, Target};
+use object::Symbol;
+use std::cell::RefCell;
+
+struct Slots {
+    frequency: Vec<u32>,
+    pinned: [u32; 8],
+    collect: bool,
+    local: bool,
+    region: u32,
+    permitted: bool,
+    tick: u32,
+    order: Vec<u32>,
+    ranges: Vec<Range>,
+}
+
+struct Range {
+    region: u32,
+    first: u32,
+    last: u32,
+    register: u32,
+}
+
+fn empty() -> Slots {
+    Slots { frequency: Vec::new(), pinned: [u32::MAX; 8], collect: true,
+            local: false, region: 0, permitted: false, tick: 0,
+            order: Vec::new(), ranges: Vec::new() }
+}
+
+thread_local! {
+    static SLOTS: RefCell<Slots> = RefCell::new(empty());
+}
+
+// x19 points at the virtual register file. x20 points at the local area.
+// x21-x28 can hold eight distinct words throughout the function, across
+// calls and at every control-flow join. x15-x17 are address/test scratch.
+// A region is a straight-line sequence with no calls. Exclude parameters,
+// outgoing arguments, results, and virtual registers used across regions.
+fn boundary(permitted: bool) {
+    SLOTS.with_borrow_mut(|s| {
+        if s.collect {
+            s.region += 1;
+            s.permitted = permitted;
+        }
+    });
+}
+
+fn physical(slot: u32, writing: bool) -> u32 {
+    SLOTS.with_borrow_mut(|s| {
+        if s.collect {
+            s.frequency[slot as usize] += 1;
+            s.tick += 1;
+            let r = &mut s.ranges[slot as usize];
+            if r.first == 0 {
+                r.first = s.tick;
+                if writing && s.permitted {
+                    r.region = s.region;
+                    s.order.push(slot);
+                }
+            }
+            if r.region != s.region { r.region = 0; }
+            r.last = s.tick;
+        } else {
+            for i in 0..8usize {
+                if s.pinned[i] == slot { return 21 + i as u32; }
+            }
+            if s.local { return s.ranges[slot as usize].register; }
+        }
+        0
+    })
+}
+
+// Linear scan in original access order. x0-x2 and x9-x12 are selector
+// temporaries. x15-x17 are reserved for large offsets and comparisons.
+fn allocate(s: &mut Slots) {
+    let regs = [3u32, 4, 5, 6, 7, 8, 13, 14];
+    let mut until = [0u32; 8];
+    for j in 0..s.order.len() {
+        let slot = s.order[j];
+        let r = &mut s.ranges[slot as usize];
+        if r.region == 0 { continue; }
+        let mut free = true;
+        for i in 0..8usize {
+            if s.pinned[i] == slot { free = false; }
+        }
+        if !free { continue; }
+        for i in 0..8usize {
+            if until[i] < r.first {
+                r.register = regs[i];
+                until[i] = r.last;
+                break;
+            }
+        }
+    }
+    s.local = true;
+}
+
+fn choose(s: &mut Slots) {
+    s.collect = false;
+    for i in 0..8usize {
+        let mut best = 0usize;
+        let mut n = 0u32;
+        for j in 0..s.frequency.len() {
+            if s.frequency[j] > n {
+                best = j;
+                n = s.frequency[j];
+            }
+        }
+        if n <= 1 { break; }
+        s.pinned[i] = best as u32;
+        s.frequency[best] = 0;
+    }
+}
+
+// Supply the actual 32-bit A64 words for MOVZ/MOVK, register moves and
+// frequent frame accesses. GNU as handles the remaining mnemonics and ELF.
+fn word(out: &mut String, bits: u32) {
+    out.push_str(&format!(".inst {}\n", bits));
+}
+
+fn constant(out: &mut String, dst: u32, bits: u64) {
+    let mut first = true;
+    for i in 0..4u32 {
+        let part = ((bits >> (i * 16)) & 65535) as u32;
+        if part != 0 || (i == 0 && bits == 0) {
+            let opcode = if first { 0xd2800000u32 } else { 0xf2800000u32 };
+            word(out, opcode | (i << 21) | (part << 5) | dst);
+            first = false;
+        }
+    }
+}
+
+fn mov(out: &mut String, dst: u32, src: u32) {
+    if dst != src { word(out, 0xaa0003e0u32 | (src << 16) | dst); }
+}
+
+fn load(out: &mut String, dst: u32, src: u32) {
+    let r = physical(src, false);
+    if r != 0 {
+        mov(out, dst, r);
+    } else if src < 4096 {
+        word(out, 0xf9400000u32 | (src << 10) | (19 << 5) | dst);
+    } else {
+        constant(out, 15, src as u64 * 8);
+        out.push_str(&format!("ldr x{}, [x19, x15]\n", dst));
+    }
+}
+
+fn store(out: &mut String, dst: u32, src: u32) {
+    let r = physical(dst, true);
+    if r != 0 {
+        mov(out, r, src);
+    } else if dst < 4096 {
+        word(out, 0xf9000000u32 | (dst << 10) | (19 << 5) | src);
+    } else {
+        constant(out, 15, dst as u64 * 8);
+        out.push_str(&format!("str x{}, [x19, x15]\n", src));
+    }
+}
+
+fn value(out: &mut String, dst: u32, src: Operand) {
+    match src {
+        Operand::Reg { reg } => load(out, dst, reg.id),
+        Operand::Imm { bits } => constant(out, dst, bits),
+    }
+}
+
+fn address(out: &mut String, dst: u32, a: Addr) {
+    match a.base {
+        Base::Reg { reg } => load(out, dst, reg.id),
+        Base::Area => mov(out, dst, 20),
+    }
+    if let Index::Scaled { reg, scale } = a.index {
+        let shift = match scale {
+            Scale::X1 => 0, Scale::X2 => 1, Scale::X4 => 2, Scale::X8 => 3,
+        };
+        load(out, 16, reg.id);
+        out.push_str(&format!("add x{}, x{}, x16, lsl #{}\n", dst, dst, shift));
+    }
+    if a.disp != 0 {
+        constant(out, 16, a.disp as i64 as u64);
+        out.push_str(&format!("add x{}, x{}, x16\n", dst, dst));
+    }
+}
+
+fn test(out: &mut String, t: Test) -> &'static str {
+    match t {
+        Test::Int { cond, w, lhs, rhs } => {
+            value(out, 16, lhs);
+            value(out, 17, rhs);
+            let signed = matches!(cond, Cond::Slt | Cond::Sle | Cond::Sgt | Cond::Sge);
+            match w {
+                Width::W8 => out.push_str(if signed {
+                    "sxtb x16, w16\nsxtb x17, w17\n"
+                } else { "uxtb w16, w16\nuxtb w17, w17\n" }),
+                Width::W16 => out.push_str(if signed {
+                    "sxth x16, w16\nsxth x17, w17\n"
+                } else { "uxth w16, w16\nuxth w17, w17\n" }),
+                _ => {}
+            }
+            out.push_str(if w == Width::W32 { "cmp w16, w17\n" } else { "cmp x16, x17\n" });
+            match cond {
+                Cond::Eq => "eq", Cond::Ne => "ne", Cond::Ult => "lo", Cond::Ule => "ls",
+                Cond::Ugt => "hi", Cond::Uge => "hs", Cond::Slt => "lt", Cond::Sle => "le",
+                Cond::Sgt => "gt", Cond::Sge => "ge",
+            }
+        }
+        Test::Float { cond, f, lhs, rhs } => {
+            load(out, 16, lhs.id);
+            load(out, 17, rhs.id);
+            out.push_str(match f {
+                Float::F64 => "fmov d6, x16\nfmov d7, x17\nfcmp d6, d7\n",
+                Float::F32 => "fmov s6, w16\nfmov s7, w17\nfcmp s6, s7\n",
+            });
+            // Unordered sets C and V. MI and LS implement ordered < and <=.
+            match cond {
+                FloatCond::Eq => "eq", FloatCond::Ne => "ne",
+                FloatCond::Lt => "mi", FloatCond::Le => "ls",
+            }
+        }
+    }
+}
+
+fn call(out: &mut String, g: &Graph, target: Target, args: ids::Run, results: ids::Run) {
+    let id = match target {
+        Target::Symbol(Symbol::Function(id)) => id.to_bits(),
+        _ => {
+            out.push_str(".error \"indirect or runtime call\"\n");
+            return;
+        }
+    };
+    let (name, floats, fp_return) = abi::foreign(id);
+    if name == "trap" {
+        out.push_str("brk #1\n");
+        return;
+    }
+    let mut ints = 0u32;
+    let mut fp = 0u32;
+    for i in 0..args.len {
+        let op = g.operands[(args.first + i) as usize];
+        if floats & (1u32 << i) != 0 {
+            value(out, 9, op);
+            out.push_str(&format!("fmov d{}, x9\n", fp));
+            fp += 1;
+        } else {
+            if ints < 8 {
+                value(out, ints, op);
+            } else {
+                value(out, 9, op);
+                out.push_str(&format!("str x9, [sp, #{}]\n", (ints - 8) * 8));
+            }
+            ints += 1;
+        }
+    }
+    if name.is_empty() {
+        out.push_str(&format!("bl f{}\n", id));
+    } else {
+        out.push_str(&format!("bl {}\n", name));
+    }
+    if fp_return { out.push_str("fmov x0, d0\n"); }
+    for i in 0..results.len {
+        store(out, g.results[(results.first + i) as usize].id, i);
+    }
+}
+
+fn term(out: &mut String, g: &Graph, id: u64, exit: Term) {
+    match exit {
+        Term::Jump { to } => out.push_str(&format!("b .L{}_{}\n", id, to.id)),
+        Term::Branch { test: t, yes, no } => {
+            let cc = test(out, t);
+            out.push_str(&format!("b.{} .L{}_{}\nb .L{}_{}\n", cc, id, yes.id, id, no.id));
+        }
+        Term::Switch { on, cases, otherwise } => {
+            load(out, 9, on.id);
+            for i in 0..cases.len {
+                let c = g.cases[(cases.first + i) as usize];
+                constant(out, 10, c.key);
+                out.push_str(&format!("cmp x9, x10\nb.eq .L{}_{}\n", id, c.to.id));
+            }
+            match otherwise {
+                Otherwise::Stuck => out.push_str("brk #2\n"),
+                Otherwise::Goto { to } => out.push_str(&format!("b .L{}_{}\n", id, to.id)),
+            }
+        }
+        Term::Return { values } => {
+            for i in 0..values.len {
+                value(out, i, g.operands[(values.first + i) as usize]);
+            }
+            out.push_str(&format!("b .L{}_return\n", id));
+        }
+        Term::Stuck => out.push_str("brk #3\n"),
+    }
+}
+
+fn function(out: &mut String, g: &Graph, id: u64, hot: bool, local: bool) {
+    let (name, floats, narrow) = abi::entry(id);
+    out.push_str(&format!(".p2align 4\n.type f{}, %function\nf{}:\n", id, id));
+    if !name.is_empty() {
+        out.push_str(&format!(".global {}\n.type {}, %function\n{}:\n", name, name, name));
+    }
+    out.push_str("stp x29, x30, [sp, #-96]!\nmov x29, sp\nstp x19, x20, [sp, #16]\n");
+    if hot {
+        out.push_str("stp x21, x22, [sp, #32]\nstp x23, x24, [sp, #48]\nstp x25, x26, [sp, #64]\nstp x27, x28, [sp, #80]\n");
+    }
+    let mut outgoing = 0u64;
+    for callee in &g.callees {
+        let n = callee.parameters.len as u64;
+        if n > 8 { outgoing = outgoing.max((n - 8) * 8); }
+    }
+    outgoing = (outgoing + 15) & !15;
+    let slots = (g.classes.len() as u64 * 8 + 15) & !15;
+    let area = (g.area as u64 + 15) & !15;
+    constant(out, 15, slots + area + outgoing);
+    out.push_str("sub sp, sp, x15\n");
+    constant(out, 15, outgoing);
+    out.push_str("add x19, sp, x15\n");
+    constant(out, 15, slots);
+    out.push_str("add x20, x19, x15\n");
+    let mut ints = 0u32;
+    let mut fp = 0u32;
+    for i in 0..g.parameters.len {
+        let dst = g.results[(g.parameters.first + i) as usize].id;
+        if floats & (1u32 << i) != 0 {
+            out.push_str(&format!("fmov x9, d{}\n", fp));
+            fp += 1;
+        } else {
+            if ints < 8 {
+                mov(out, 9, ints);
+            } else {
+                out.push_str(&format!("ldr x9, [x29, #{}]\n", 96 + (ints - 8) * 8));
+            }
+            if narrow & (1u32 << i) != 0 { out.push_str("mov w9, w9\n"); }
+            ints += 1;
+        }
+        store(out, dst, 9);
+    }
+    for i in 0..g.blocks.len() {
+        boundary(true);
+        let block = g.blocks[i];
+        out.push_str(&format!(".L{}_{}:\n", id, i));
+        for j in 0..block.insts.len {
+            let line = g.instructions[(block.insts.first + j) as usize];
+            let barrier = matches!(line, Inst::Call { .. } | Inst::Copy { .. } | Inst::Bulk { .. });
+            if barrier { boundary(false); }
+            match line {
+                Inst::Call { callee, args, results } =>
+                    call(out, g, g.callees[callee.id as usize].target, args, results),
+                // Only the six checked graphs are packaged. Static addresses
+                // denote discarded panic text or the zero-length slice.
+                Inst::Address { dst, .. } => store(out, dst.id, 20),
+                _ => select::instruction(out, line),
+            }
+            if barrier { boundary(true); }
+        }
+        if matches!(block.term, Term::Return { .. }) { boundary(false); }
+        if local { branch::emit(out, g, id, i); }
+        else { term(out, g, id, block.term); }
+    }
+    out.push_str(&format!(".L{}_return:\nmov sp, x29\n", id));
+    if hot {
+        out.push_str("ldp x21, x22, [sp, #32]\nldp x23, x24, [sp, #48]\nldp x25, x26, [sp, #64]\nldp x27, x28, [sp, #80]\n");
+    }
+    out.push_str("ldp x19, x20, [sp, #16]\nldp x29, x30, [sp], #96\nret\n");
+    out.push_str(&format!(".size f{}, .-f{}\n", id, id));
+    if !name.is_empty() { out.push_str(&format!(".size {}, .-{}\n", name, name)); }
+}
+
+pub(super) fn append(out: &mut String, g: &Graph, id: u64) {
+    if !abi::included(id) { return; }
+    let mut state = empty();
+    for _ in 0..g.classes.len() {
+        state.frequency.push(0);
+        state.ranges.push(Range { region: 0, first: 0, last: 0, register: 0 });
+    }
+    SLOTS.set(state);
+    out.push_str(&format!("asm stack {}\n", id));
+    function(out, g, id, false, false);
+    out.push_str("endasm\n");
+    SLOTS.with_borrow_mut(|s| choose(s));
+    out.push_str(&format!("asm pinned {}\n", id));
+    function(out, g, id, true, false);
+    out.push_str("endasm\n");
+    SLOTS.with_borrow_mut(|s| allocate(s));
+    out.push_str(&format!("asm local {}\n", id));
+    function(out, g, id, true, true);
+    out.push_str("endasm\n");
+}

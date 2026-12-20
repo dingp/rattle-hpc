@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Scalar Mid to GNU Armv8-A assembly. Every value lives in a 64-bit slot.
+//! A write to Wn clears the upper half, including for signed 32-bit results.
+//! Each forward numeric label is local to the instruction that emits it.
+
+use super::{load, store, value, constant, test, address};
+use machine::{Float, FloatUn, Size, Width};
+use mid::{BinOp, DivOp, FloatOp, Inst, LaneOp, UnOp, VectorOp, Work};
+
+fn integer(s: Size) -> &'static str {
+    match s {
+        Size::S32 => "w",
+        Size::S64 => "x",
+    }
+}
+
+fn binary(out: &mut String, op: BinOp, s: Size) {
+    let r = integer(s);
+    let name = match op {
+        BinOp::Add => "add",
+        BinOp::Sub => "sub",
+        BinOp::Mul => "mul",
+        BinOp::And => "and",
+        BinOp::Or => "orr",
+        BinOp::Xor => "eor",
+        BinOp::Shl => "lslv",
+        BinOp::Shr => "lsrv",
+        BinOp::Sar => "asrv",
+        BinOp::Rol => {
+            out.push_str(&format!("neg {}10, {}10\n", r, r));
+            "rorv"
+        }
+        BinOp::MulHigh => {
+            out.push_str(match s {
+                Size::S64 => "umulh x9, x9, x10\n",
+                Size::S32 => "umull x9, w9, w10\nlsr x9, x9, #32\n",
+            });
+            return;
+        }
+        BinOp::MulHighSigned => {
+            out.push_str(match s {
+                Size::S64 => "smulh x9, x9, x10\n",
+                Size::S32 => "smull x9, w9, w10\nlsr x9, x9, #32\n",
+            });
+            return;
+        }
+        _ => {
+            out.push_str(".error \"unsupported Mid binary operation\"\n");
+            return;
+        }
+    };
+    out.push_str(&format!("{} {}9, {}9, {}10\n", name, r, r, r));
+}
+
+fn division(out: &mut String, op: DivOp, s: Size) {
+    let r = integer(s);
+    let (signed, remainder) = match op {
+        DivOp::Div => (false, false),
+        DivOp::Rem => (false, true),
+        DivOp::SignedDiv => (true, false),
+        DivOp::SignedRem => (true, true),
+    };
+    // Arm divides return a value for both of Mid's stuck cases.
+    out.push_str(&format!("cbnz {}10, 1f\nbrk #0\n1:\n", r));
+    if signed {
+        out.push_str(&format!("cmn {}10, #1\nb.ne 1f\n", r));
+        constant(out, 11, if s == Size::S64 { 1u64 << 63 } else { 1u64 << 31 });
+        out.push_str(&format!("cmp {}9, {}11\nb.ne 1f\nbrk #0\n1:\n", r, r));
+    }
+    let div = if signed { "sdiv" } else { "udiv" };
+    out.push_str(&format!("{} {}11, {}9, {}10\n", div, r, r, r));
+    if remainder {
+        out.push_str(&format!("msub {}11, {}11, {}10, {}9\n", r, r, r, r));
+    }
+}
+
+fn check_width(out: &mut String, w: Width) {
+    let bits = match w {
+        Width::W8 => 8,
+        Width::W16 => 16,
+        Width::W32 => 32,
+        Width::W64 => return,
+    };
+    out.push_str(&format!("lsr x11, x9, #{}\ncbz x11, 1f\nbrk #0\n1:\n", bits));
+}
+
+fn pick(out: &mut String, op: LaneOp) -> u32 {
+    let (lo, hi) = match op {
+        LaneOp::Vector { op: VectorOp::ZipLow } => (0, 2),
+        LaneOp::Vector { op: VectorOp::ZipHigh } => (1, 3),
+        LaneOp::Pick { low, high } => (low, high),
+        _ => {
+            out.push_str(".error \"unsupported Mid lane operation\"\n");
+            return 9;
+        }
+    };
+    // In the unsigned-to-double idiom each zip is just one bitfield insert.
+    if lo == 0 && hi == 2 {
+        out.push_str("bfi x9, x10, #32, #32\n");
+        return 9;
+    }
+    if lo == 1 && hi == 3 {
+        out.push_str("bfxil x10, x9, #32, #32\n");
+        return 10;
+    }
+    if lo > 3 || hi > 3 {
+        out.push_str(".error \"unsupported Mid lane number\"\n");
+        return 9;
+    }
+    let a = if lo < 2 { 9 } else { 10 };
+    let b = if hi < 2 { 9 } else { 10 };
+    out.push_str(&format!("ubfx x11, x{}, #{}, #32\n", a, (lo % 2) * 32));
+    out.push_str(&format!("lsr x12, x{}, #{}\norr x9, x11, x12, lsl #32\n", b, (hi % 2) * 32));
+    9
+}
+
+// Respect the bounds and overlap promises before falling back to memmove.
+// x0 = destination, x1 = source, x2 = byte count.
+fn copy(out: &mut String, apart: bool, work: Work) {
+    out.push_str("adds x11, x0, x2\nb.cc 1f\nbrk #0\n1:\n");
+    out.push_str("adds x12, x1, x2\nb.cc 1f\nbrk #0\n1:\n");
+    if apart {
+        out.push_str("cmp x11, x1\nb.ls 1f\ncmp x12, x0\nb.ls 1f\nbrk #0\n1:\n");
+    } else if work == Work::Up {
+        out.push_str("cmp x0, x1\nb.ls 1f\ncmp x0, x12\nb.hs 1f\nbrk #0\n1:\n");
+    } else if work == Work::Down {
+        out.push_str("cmp x1, x0\nb.ls 1f\ncmp x1, x11\nb.hs 1f\nbrk #0\n1:\n");
+    }
+    out.push_str("cbz x2, 1f\nbl memmove\n1:\n");
+}
+
+fn floating(out: &mut String, op: FloatOp, f: Float) {
+    let r = match f {
+        Float::F32 => {
+            // Mid requires the first argument to fit and truncates the second.
+            check_width(out, Width::W32);
+            out.push_str("fmov s0, w9\nfmov s1, w10\n");
+            "s"
+        }
+        Float::F64 => {
+            out.push_str("fmov d0, x9\nfmov d1, x10\n");
+            "d"
+        }
+    };
+    let name = match op {
+        FloatOp::Add => "fadd",
+        FloatOp::Sub => "fsub",
+        FloatOp::Mul => "fmul",
+        FloatOp::Div => "fdiv",
+        FloatOp::Of { op } => match op {
+            FloatUn::Sqrt => "fsqrt",
+            FloatUn::Trunc => "frintz",
+            FloatUn::Floor => "frintm",
+            FloatUn::Ceil => "frintp",
+            FloatUn::Round => "frinta",
+            FloatUn::RoundEven => "frintn",
+        }
+    };
+    match op {
+        FloatOp::Of { .. } => out.push_str(&format!("{} {}0, {}1\n", name, r, r)),
+        _ => out.push_str(&format!("{} {}0, {}0, {}1\n", name, r, r, r)),
+    }
+    out.push_str(match f {
+        Float::F32 => "fmov w9, s0\n",
+        Float::F64 => "fmov x9, d0\n",
+    });
+}
+
+fn to_int(out: &mut String, f: Float, s: Size) {
+    // FCVTZS truncates and clamps. Match the reference emitter's choice of
+    // signed minimum on NaN or positive overflow. MI after FCMP is ordered <.
+    let r = integer(s);
+    let wide = s == Size::S64;
+    let fp = match f {
+        Float::F32 => {
+            constant(out, 10, if wide { 0x5f000000 } else { 0x4f000000 });
+            out.push_str("fmov s0, w9\nfmov s1, w10\n");
+            "s"
+        }
+        Float::F64 => {
+            constant(out, 10, if wide { 0x43e0000000000000 } else { 0x41e0000000000000 });
+            out.push_str("fmov d0, x9\nfmov d1, x10\n");
+            "d"
+        }
+    };
+    constant(out, 11, if wide { 1u64 << 63 } else { 1u64 << 31 });
+    out.push_str(&format!("fcvtzs {}9, {}0\nfcmp {}0, {}1\n", r, fp, fp, fp));
+    out.push_str(&format!("csel {}9, {}9, {}11, mi\n", r, r, r));
+}
+
+pub(super) fn instruction(out: &mut String, inst: Inst) {
+    match inst {
+        Inst::Nop => {}
+        Inst::Havoc { dst } => {
+            // Mid allows any word here.
+            out.push_str("mov x9, xzr\n");
+            store(out, dst.id, 9);
+        }
+        Inst::Move { dst, src } => {
+            value(out, 9, src);
+            store(out, dst.id, 9);
+        }
+        Inst::Bin { op, s, dst, lhs, rhs } => {
+            value(out, 9, lhs);
+            value(out, 10, rhs);
+            binary(out, op, s);
+            store(out, dst.id, 9);
+        }
+        Inst::Div { op, s, dst, lhs, rhs } => {
+            value(out, 9, lhs);
+            value(out, 10, rhs);
+            division(out, op, s);
+            store(out, dst.id, 11);
+        }
+        Inst::Un { op, s, dst, src } => {
+            load(out, 9, src.id);
+            let r = integer(s);
+            let name = match op {
+                UnOp::Not => "mvn",
+                UnOp::LeadingZeros => "clz",
+                UnOp::TrailingZeros => {
+                    out.push_str(&format!("rbit {}9, {}9\n", r, r));
+                    "clz"
+                }
+                UnOp::SwapBytes => "rev",
+                _ => {
+                    out.push_str(".error \"unsupported Mid unary operation\"\n");
+                    return;
+                }
+            };
+            out.push_str(&format!("{} {}9, {}9\n", name, r, r));
+            store(out, dst.id, 9);
+        }
+        Inst::Zext { from, dst, src } => {
+            load(out, 9, src.id);
+            out.push_str(match from {
+                Width::W8 => "uxtb w9, w9\n",
+                Width::W16 => "uxth w9, w9\n",
+                Width::W32 => "mov w9, w9\n",
+                Width::W64 => "",
+            });
+            store(out, dst.id, 9);
+        }
+        Inst::Sext { from, to, dst, src } => {
+            load(out, 9, src.id);
+            match from {
+                Width::W8 => out.push_str(&format!("sxtb {}9, w9\n", integer(to))),
+                Width::W16 => out.push_str(&format!("sxth {}9, w9\n", integer(to))),
+                Width::W32 => out.push_str(match to {
+                    Size::S32 => "mov w9, w9\n",
+                    Size::S64 => "sxtw x9, w9\n",
+                }),
+                Width::W64 => {
+                    if to == Size::S32 {
+                        out.push_str("brk #0\n");
+                    }
+                }
+            }
+            store(out, dst.id, 9);
+        }
+        Inst::AssumeFits { w, dst, src } => {
+            load(out, 9, src.id);
+            check_width(out, w);
+            store(out, dst.id, 9);
+        }
+        Inst::AssumeIs { dst, src, bits } => {
+            load(out, 9, src.id);
+            constant(out, 10, bits);
+            out.push_str("cmp x9, x10\nb.eq 1f\nbrk #0\n1:\n");
+            store(out, dst.id, 9);
+        }
+        Inst::Set { test: t, dst } => {
+            let cond = test(out, t);
+            out.push_str(&format!("cset x9, {}\n", cond));
+            store(out, dst.id, 9);
+        }
+        Inst::Select { test: t, dst, yes, no } => {
+            let cond = test(out, t);
+            // Both loads preserve the comparison flags.
+            value(out, 9, yes);
+            value(out, 10, no);
+            out.push_str(&format!("csel x9, x9, x10, {}\n", cond));
+            store(out, dst.id, 9);
+        }
+        Inst::Lea { dst, addr } => {
+            address(out, 9, addr);
+            store(out, dst.id, 9);
+        }
+        Inst::Load { w, dst, addr } => {
+            address(out, 10, addr);
+            out.push_str(match w {
+                Width::W8 => "ldrb w9, [x10]\n",
+                Width::W16 => "ldrh w9, [x10]\n",
+                Width::W32 => "ldr w9, [x10]\n",
+                Width::W64 => "ldr x9, [x10]\n",
+            });
+            store(out, dst.id, 9);
+        }
+        Inst::Store { w, addr, src } => {
+            address(out, 10, addr);
+            value(out, 9, src);
+            out.push_str(match w {
+                Width::W8 => "strb w9, [x10]\n",
+                Width::W16 => "strh w9, [x10]\n",
+                Width::W32 => "str w9, [x10]\n",
+                Width::W64 => "str x9, [x10]\n",
+            });
+        }
+        Inst::Copy { dst, src, len, apart } => {
+            address(out, 0, dst);
+            address(out, 1, src);
+            constant(out, 2, len as u64);
+            copy(out, apart, Work::Move);
+        }
+        Inst::Bulk { dst, src, len, within } => {
+            load(out, 0, dst.id);
+            load(out, 1, src.id);
+            load(out, 2, len.id);
+            if within.least > 0 {
+                constant(out, 9, within.least as u64);
+                out.push_str("cmp x2, x9\nb.hs 1f\nbrk #0\n1:\n");
+            }
+            if within.most < u64::MAX {
+                constant(out, 9, within.most);
+                out.push_str("cmp x2, x9\nb.ls 1f\nbrk #0\n1:\n");
+            }
+            copy(out, false, within.work);
+        }
+        Inst::Lanes { op, w: Width::W32, dst, lhs, rhs } => {
+            value(out, 9, lhs);
+            value(out, 10, rhs);
+            let reg = pick(out, op);
+            store(out, dst.id, reg);
+        }
+        Inst::FloatBin { op, f, dst, lhs, rhs } => {
+            load(out, 9, lhs.id);
+            load(out, 10, rhs.id);
+            floating(out, op, f);
+            store(out, dst.id, 9);
+        }
+        Inst::FloatNeg { f, dst, src } => {
+            load(out, 9, src.id);
+            match f {
+                Float::F32 => {
+                    check_width(out, Width::W32);
+                    out.push_str("eor w9, w9, #0x80000000\n");
+                }
+                Float::F64 => out.push_str("eor x9, x9, #0x8000000000000000\n"),
+            }
+            store(out, dst.id, 9);
+        }
+        Inst::IntToFloat { f, s, dst, src } => {
+            load(out, 9, src.id);
+            match f {
+                Float::F32 => out.push_str(&format!("scvtf s0, {}9\nfmov w9, s0\n", integer(s))),
+                Float::F64 => out.push_str(&format!("scvtf d0, {}9\nfmov x9, d0\n", integer(s))),
+            }
+            store(out, dst.id, 9);
+        }
+        Inst::FloatToInt { f, s, dst, src } => {
+            load(out, 9, src.id);
+            to_int(out, f, s);
+            store(out, dst.id, 9);
+        }
+        _ => out.push_str(".error \"unsupported Mid instruction\"\n"),
+    }
+}

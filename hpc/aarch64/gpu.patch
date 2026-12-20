@@ -1,0 +1,20 @@
+--- a/panel.rt
++++ b/panel.rt
+@@ -11,2 +11,5 @@
+     fn rh_gemm_end();
++    fn rh_cuda_before(a: *mut f64, rows: usize, ld: usize, start: usize,
++                      end: usize, perm: *const usize);
++    fn rh_cuda_after(a: *mut f64);
+ }
+@@ -358,7 +361,11 @@
+             }
+         }
+         t.mark(phase::PACK);
++        unsafe {
++            rh_cuda_before(a.as_mut_ptr(), g.rows, g.ld, start, end, perm.as_ptr());
++        }
+         exchange_tail(g, a, upper, perm, start, end);
++        unsafe { rh_cuda_after(a.as_mut_ptr()); }
+         t.mark(phase::SWAP);
+         let defer = ahead && end < g.n && g.col.rank == g.col.owner(end);
+         update(g, a, start, end, perm, lower, upper, t, defer);

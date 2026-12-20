@@ -1,10 +1,20 @@
 # Rattle HPC
 
 This independent research fork of [Anthropic Rattle](https://github.com/anthropics/rattle)
-tests an opt-in Zen 3 vectorization rule on Perlmutter.
-Start with the [HPL and OSU findings](hpc/REPORT.md), the
-[experiment and build guide](hpc/README.md) or the [study plan](hpc/PLAN.md).
-The generic compiler behavior remains the default.
+tests compiler changes with distributed HPL and OSU Micro-Benchmarks.
+The generic x86-64 compiler remains the default.
+
+| Experiment | Source and instructions |
+|---|---|
+| Zen 3 optimization on Perlmutter | [Study](hpc/REPORT.md) · [Build guide](hpc/README.md) |
+| Arm code generation through GCC | [Export and build](hpc/arm/README.md) |
+| Direct AArch64 code generation, panels and GPU updates | [Backend](hpc/aarch64/README.md) |
+| Arm-hosted tools and distributed HPL and MPI benchmarks | [Native tools](hpc/native/README.md) · [Run guide](hpc/scale/README.md) |
+
+The [benchmark applications](https://github.com/dingp/rattle-hpl-osu) live in
+a separate repository. The Arm experiments use a direct Rattle instruction
+selector, GCC, or a restricted Rattle dialect driver backed by rustc and LLVM.
+All three paths are outside Rattle's proof chain.
 
 ## Original Rattle README
 

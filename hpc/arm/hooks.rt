@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Experimental host-side O3 hooks. Export the Mid graph immediately after
+//! MIR lowering, before selecting instructions or allocating x86 registers.
+//! Rows use decimal words. Operands have r/i prefixes, registers alone do not.
+//! Each function is emitted in one critical section, including expansion of
+//! all operand, result, parameter and switch-case runs.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use base::{ItemId, Name};
+use ids::Run;
+use machine::{Float, FloatUn, Scale, Size, Width};
+use mid::{Addr, Base, BinOp, Cond, DivOp, FloatCond, FloatOp, Index, Inst, Operand, LaneOp, VectorOp,
+          Otherwise, Term, Test, ThreeOp, UnOp};
+use mir::{Function, PackedFunction};
+use o3_graph::{Graph, Target};
+use object::{Runtime, Symbol};
+use std::cell::RefCell;
+use std::io::{self, Write};
+use std::sync::Mutex;
+
+thread_local! {
+    static CURRENT: RefCell<u64> = RefCell::new(0);
+}
+
+static PRINTING: Mutex<()> = Mutex::new(());
+
+fn send(text: &str) {
+    let _held = PRINTING.lock();
+    io::stdout().write_all(text.as_bytes())
+        .and_then(|_| io::stdout().flush())
+        .expect("cannot write the Mid stream");
+}
+
+pub fn optimizing() {}
+pub fn inlining() {}
+pub fn rewritten<B>(_old: &B, _new: &B) {}
+pub fn statement<S, G, B>(_line: &S, _graph: &G, _open: &B, _pending: usize) {}
+pub fn mid<F>(_f: &F) {}
+pub fn selected<F>(_f: &F) {}
+pub fn assembled<F, I, P, C>(_f: &F, _items: &I, _places: &P, _code: &C) {}
+
+pub fn optimized(id: &ItemId, name: &Name, _function: &PackedFunction) {
+    send(&format!("name {} {}\n", id.to_bits(), name.as_str()));
+}
+
+pub fn lowering(id: &ItemId, _function: &Function<'_>) {
+    CURRENT.set(id.to_bits());
+}
+
+fn width(w: Width) -> u32 {
+    match w {
+        Width::W8 => 8, Width::W16 => 16, Width::W32 => 32, Width::W64 => 64,
+    }
+}
+
+fn size(s: Size) -> u32 {
+    match s {
+        Size::S32 => 32, Size::S64 => 64,
+    }
+}
+
+fn bits(f: Float) -> u32 {
+    match f {
+        Float::F32 => 32, Float::F64 => 64,
+    }
+}
+
+fn binary(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "Add", BinOp::Sub => "Sub", BinOp::Mul => "Mul",
+        BinOp::MulHigh => "MulHigh", BinOp::MulHighSigned => "MulHighSigned",
+        BinOp::And => "And", BinOp::Or => "Or", BinOp::Xor => "Xor",
+        BinOp::Shl => "Shl", BinOp::Shr => "Shr", BinOp::Sar => "Sar",
+        BinOp::Rol => "Rol", BinOp::Deposit => "Deposit", BinOp::Extract => "Extract",
+    }
+}
+
+fn division(op: DivOp) -> &'static str {
+    match op {
+        DivOp::Div => "Div", DivOp::Rem => "Rem",
+        DivOp::SignedDiv => "SignedDiv", DivOp::SignedRem => "SignedRem",
+    }
+}
+
+fn unary(op: UnOp) -> &'static str {
+    match op {
+        UnOp::Not => "Not", UnOp::LeadingZeros => "LeadingZeros",
+        UnOp::TrailingZeros => "TrailingZeros", UnOp::CountOnes => "CountOnes",
+        UnOp::Reciprocal => "Reciprocal", UnOp::SwapBytes => "SwapBytes",
+        UnOp::Prefetch => "Prefetch",
+    }
+}
+
+fn floating(op: FloatOp) -> &'static str {
+    match op {
+        FloatOp::Add => "Add", FloatOp::Sub => "Sub",
+        FloatOp::Mul => "Mul", FloatOp::Div => "Div",
+        FloatOp::Of { op } => match op {
+            FloatUn::Sqrt => "Sqrt", FloatUn::Trunc => "Trunc",
+            FloatUn::Floor => "Floor", FloatUn::Ceil => "Ceil",
+            FloatUn::Round => "Round", FloatUn::RoundEven => "RoundEven",
+        },
+    }
+}
+
+fn condition(c: Cond) -> &'static str {
+    match c {
+        Cond::Eq => "Eq", Cond::Ne => "Ne",
+        Cond::Ult => "Ult", Cond::Ule => "Ule", Cond::Ugt => "Ugt", Cond::Uge => "Uge",
+        Cond::Slt => "Slt", Cond::Sle => "Sle", Cond::Sgt => "Sgt", Cond::Sge => "Sge",
+    }
+}
+
+fn float_condition(c: FloatCond) -> &'static str {
+    match c {
+        FloatCond::Eq => "Eq", FloatCond::Ne => "Ne",
+        FloatCond::Lt => "Lt", FloatCond::Le => "Le",
+    }
+}
+
+fn operand(x: Operand) -> String {
+    match x {
+        Operand::Reg { reg } => format!("r{}", reg.id),
+        Operand::Imm { bits } => format!("i{}", bits),
+    }
+}
+
+fn predicate(t: Test) -> String {
+    match t {
+        Test::Int { cond, w, lhs, rhs } =>
+            format!("Int {} {} {} {}", condition(cond), width(w), operand(lhs), operand(rhs)),
+        Test::Float { cond, f, lhs, rhs } =>
+            format!("Float {} {} {} {}", float_condition(cond), bits(f), lhs.id, rhs.id),
+    }
+}
+
+fn address(a: Addr) -> String {
+    let base = match a.base {
+        Base::Area => -1i64,
+        Base::Reg { reg } => reg.id as i64,
+    };
+    let (index, factor) = match a.index {
+        Index::None => (-1i64, 1u32),
+        Index::Scaled { reg, scale } => {
+            let factor = match scale {
+                Scale::X1 => 1, Scale::X2 => 2, Scale::X4 => 4, Scale::X8 => 8,
+            };
+            (reg.id as i64, factor)
+        }
+    };
+    format!("{} {} {} {}", base, index, factor, a.disp)
+}
+
+fn operands(out: &mut String, g: &Graph, run: Run) {
+    for index in 0..run.len {
+        let arg = g.operands[(run.first + index) as usize];
+        out.push_str(&format!(" {}", operand(arg)));
+    }
+}
+
+fn registers(out: &mut String, g: &Graph, run: Run) {
+    for index in 0..run.len {
+        let reg = g.results[(run.first + index) as usize];
+        out.push_str(&format!(" {}", reg.id));
+    }
+}
+
+fn instruction(g: &Graph, inst: Inst) -> String {
+    match inst {
+        Inst::Nop => String::from("Nop"),
+        Inst::Move { dst, src } => format!("Move {} {}", dst.id, operand(src)),
+        Inst::Bin { op, s, dst, lhs, rhs } =>
+            format!("Bin {} {} {} {} {}", binary(op), size(s), dst.id, operand(lhs), operand(rhs)),
+        Inst::Div { op, s, dst, lhs, rhs } =>
+            format!("Div {} {} {} {} {}", division(op), size(s), dst.id, operand(lhs), operand(rhs)),
+        Inst::Un { op, s, dst, src } =>
+            format!("Un {} {} {} {}", unary(op), size(s), dst.id, src.id),
+        Inst::Zext { from, dst, src } =>
+            format!("Zext {} {} {}", width(from), dst.id, src.id),
+        Inst::Sext { from, to, dst, src } =>
+            format!("Sext {} {} {} {}", width(from), size(to), dst.id, src.id),
+        Inst::AssumeFits { w, dst, src } =>
+            format!("AssumeFits {} {} {}", width(w), dst.id, src.id),
+        Inst::AssumeIs { dst, src, bits } =>
+            format!("AssumeIs {} {} {}", dst.id, src.id, bits),
+        Inst::Set { test, dst } => format!("Set {} {}", dst.id, predicate(test)),
+        Inst::Select { test, dst, yes, no } =>
+            format!("Select {} {} {} {}", dst.id, operand(yes), operand(no), predicate(test)),
+        Inst::Lea { dst, addr } => format!("Lea {} {}", dst.id, address(addr)),
+        Inst::Load { w, dst, addr } =>
+            format!("Load {} {} {}", width(w), dst.id, address(addr)),
+        Inst::Store { w, addr, src } =>
+            format!("Store {} {} {}", width(w), address(addr), operand(src)),
+        Inst::Copy { dst, src, len, .. } =>
+            format!("Copy {} {} {}", address(dst), address(src), len),
+        Inst::Bulk { dst, src, len, .. } =>
+            format!("Bulk {} {} {}", dst.id, src.id, len.id),
+        Inst::FloatBin { op, f, dst, lhs, rhs } =>
+            format!("FloatBin {} {} {} {} {}", floating(op), bits(f), dst.id, lhs.id, rhs.id),
+        Inst::FloatNeg { f, dst, src } =>
+            format!("FloatNeg {} {} {}", bits(f), dst.id, src.id),
+        Inst::IntToFloat { f, s, dst, src } =>
+            format!("IntToFloat {} {} {} {}", bits(f), size(s), dst.id, src.id),
+        Inst::FloatToInt { f, s, dst, src } =>
+            format!("FloatToInt {} {} {} {}", bits(f), size(s), dst.id, src.id),
+        Inst::FloatToFloat { to, dst, src } =>
+            format!("FloatToFloat {} {} {}", bits(to), dst.id, src.id),
+        Inst::Call { callee, args, results } => {
+            let mut text = format!("Call {} {}", callee.id, args.len);
+            operands(&mut text, g, args);
+            text.push_str(&format!(" {}", results.len));
+            registers(&mut text, g, results);
+            text
+        }
+        Inst::Havoc { dst } => format!("Havoc {}", dst.id),
+        Inst::Address { dst, at } => format!("Address {} {}", dst.id, at),
+        Inst::Three { op, dst, a, b, c } => {
+            let (name, flag) = match op {
+                ThreeOp::Fma { f } => ("Fma", bits(f)),
+                ThreeOp::Sum { less } => ("Sum", less as u32),
+                ThreeOp::Carry { less } => ("Carry", less as u32),
+                ThreeOp::Divide { rest } => ("Divide", rest as u32),
+            };
+            format!("Three {} {} {} {} {} {}", name, flag, dst.id, a.id, b.id, c.id)
+        }
+        Inst::Lanes { op, w, dst, lhs, rhs } => {
+            let (low, high) = match op {
+                LaneOp::Vector { op: VectorOp::ZipLow } => (0, 2),
+                LaneOp::Vector { op: VectorOp::ZipHigh } => (1, 3),
+                LaneOp::Pick { low, high } => (low, high),
+                _ => return String::from("Unsupported Lanes"),
+            };
+            format!("Pick {} {} {} {} {} {}", width(w), low, high, dst.id, operand(lhs), operand(rhs))
+        }
+        Inst::Block { .. } => String::from("Unsupported Block"),
+    }
+}
+
+fn terminator(g: &Graph, term: Term) -> String {
+    match term {
+        Term::Jump { to } => format!("Jump {}", to.id),
+        Term::Branch { test, yes, no } =>
+            format!("Branch {} {} {}", yes.id, no.id, predicate(test)),
+        Term::Switch { on, cases, otherwise } => {
+            let default = match otherwise {
+                Otherwise::Stuck => -1i64,
+                Otherwise::Goto { to } => to.id as i64,
+            };
+            let mut text = format!("Switch {} {}", on.id, default);
+            for index in 0..cases.len {
+                let case = g.cases[(cases.first + index) as usize];
+                text.push_str(&format!(" {} {}", case.key, case.to.id));
+            }
+            text
+        }
+        Term::Return { values } => {
+            let mut text = String::from("Return");
+            operands(&mut text, g, values);
+            text
+        }
+        Term::Stuck => String::from("Stuck"),
+    }
+}
+
+fn symbol(s: Symbol) -> String {
+    match s {
+        Symbol::Function(id) => format!("f{}", id.to_bits()),
+        Symbol::Static(id) => format!("s{}", id.to_bits()),
+        Symbol::Runtime(Runtime::Copy) => String::from("rtCopy"),
+        Symbol::Runtime(Runtime::Fill) => String::from("rtFill"),
+        Symbol::Runtime(Runtime::Compare) => String::from("rtCompare"),
+        Symbol::Runtime(Runtime::Panic) => String::from("rtPanic"),
+        Symbol::Runtime(Runtime::Overflow) => String::from("rtOverflow"),
+        Symbol::Runtime(Runtime::Remainder) => String::from("rtRemainder"),
+        _ => String::from("unsupported"),
+    }
+}
+
+fn target(t: Target) -> String {
+    match t {
+        Target::Symbol(s) => symbol(s),
+        Target::Opaque => String::from("opaque"),
+        _ => String::from("unsupported"),
+    }
+}
+
+pub fn lowered(g: &Graph) {
+    let id = CURRENT.with_borrow_mut(|it| *it);
+    let mut text = format!("func {} {} {}", id, g.classes.len(), g.area);
+    registers(&mut text, g, g.parameters);
+    text.push('\n');
+    for i in 0..g.callees.len() {
+        let row = g.callees[i];
+        text.push_str(&format!("callee {} {} {} {}\n", i, target(row.target),
+                               row.parameters.len, row.results.len));
+    }
+    for i in 0..g.symbols.len() {
+        text.push_str(&format!("symbol {} {}\n", i + 1, symbol(g.symbols[i])));
+    }
+    for i in 0..g.blocks.len() {
+        let block = g.blocks[i];
+        text.push_str(&format!("block {}\n", i));
+        for j in 0..block.insts.len {
+            let inst = g.instructions[(block.insts.first + j) as usize];
+            text.push_str(&instruction(g, inst));
+            text.push('\n');
+        }
+        text.push_str(&terminator(g, block.term));
+        text.push('\n');
+    }
+    text.push_str("end\n");
+    send(&text);
+}

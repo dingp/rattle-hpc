@@ -1,0 +1,92 @@
+--- a/panel.rt
++++ b/panel.rt
+@@ -5,2 +5,3 @@
+ unsafe extern "C" {
++    fn rh_panel_tuning(options: *mut usize);
+     fn rh_col_maxloc(value: f64, index: usize) -> usize;
+@@ -111,1 +112,10 @@
++// Reuse one candidate workspace across successive strips. tuning.c caps
++// the number of records at 8 and their stride at 256 + 32 + 2 doubles.
++struct Tuning {
++    strip: usize,
++    max_rows: usize,
++    max_width: usize,
++    records: [f64; 2320],
++}
++
+ // Factor columns [left,right) of the panel. A pivot exchanges the whole
+@@ -113,3 +123,4 @@
+ fn inner(g: &Grid, l: &mut [f64], buf: &mut [f64], pivots: &mut [usize],
+-         start: usize, w: usize, left: usize, right: usize, t: &mut Profile) -> bool {
++         start: usize, w: usize, left: usize, right: usize, t: &mut Profile,
++         tuning: &mut Tuning) -> bool {
+     let root = g.row.owner(start);
+@@ -117,4 +128,3 @@
+     let rows = g.rows - r0;
+-    // Up to four rows, two header values, 128 columns and an 8-wide strip.
+-    let mut records = [0.0f64; 552];
++    let gather = g.row.np > 1 && g.row.np <= tuning.max_rows && w <= tuning.max_width;
+     // Only the first column needs a separate search. The elimination
+@@ -141,5 +151,4 @@
+         let len = right - k;
+-        let chosen = if g.row.np > 1 && g.row.np <= 4 && w <= 128 &&
+-                        g.row.np * (w + len + 2) <= records.len() {
+-            gathered_pivot(g, l, buf, &mut records, start, w, k, len, best, index, t)
++        let chosen = if gather && g.row.np * (w + len + 2) <= tuning.records.len() {
++            gathered_pivot(g, l, buf, &mut tuning.records, start, w, k, len, best, index, t)
+         } else {
+@@ -266,3 +275,3 @@
+ fn factor_one(g: &Grid, lower: &mut [f64], buf: &mut [f64], pivots: &mut [usize],
+-              start: usize, w: usize, t: &mut Profile) {
++              start: usize, w: usize, t: &mut Profile, tuning: &mut Tuning) {
+     let mut left = 0usize;
+@@ -269,4 +278,4 @@
+     while left < w {
+-        let right = (left + 8).min(w);
+-        if !inner(g, lower, buf, pivots, start, w, left, right, t) { break; }
++        let right = (left + tuning.strip).min(w);
++        if !inner(g, lower, buf, pivots, start, w, left, right, t, tuning) { break; }
+         if right < w { finish_inner(g, lower, buf, start, w, left, right, t); }
+@@ -281,3 +290,3 @@
+            start: usize, end: usize, next: &mut [f64], scratch: &mut [f64],
+-           pivots: &mut [usize], t: &mut Profile) {
++           pivots: &mut [usize], t: &mut Profile, tuning: &mut Tuning) {
+     let width = end - start;
+@@ -303,5 +312,5 @@
+     t.mark(phase::GEMM);
+-    // Until the join only next, scratch and pivots may be accessed here.
+-    // Even a singular panel must finish the update before propagating failure.
+-    factor_one(g, next, scratch, pivots, end, w, t);
++    // Until the join only next, scratch, tuning and pivots may be accessed here.
++    // Even a singular panel must finish the update before propagating failure.
++    factor_one(g, next, scratch, pivots, end, w, t, tuning);
+     if spawn { unsafe { rh_gemm_end(); } }
+@@ -315,2 +324,10 @@
+               ahead: bool, next: &mut [f64], scratch: &mut [f64]) -> usize {
++    let mut options = [0usize; 3];
++    unsafe { rh_panel_tuning(options.as_mut_ptr()); }
++    let mut tuning = Tuning {
++        strip: options[0],
++        max_rows: options[1],
++        max_width: options[2],
++        records: [0.0f64; 2320],
++    };
+     let mut swaps = 0usize;
+@@ -325,3 +342,3 @@
+             if g.col.rank == col {
+-                factor_one(g, lower, upper, pivots, start, w, t);
++                factor_one(g, lower, upper, pivots, start, w, t, &mut tuning);
+             }
+@@ -365,3 +382,3 @@
+         t.mark(phase::GEMM);
+-        if defer { advance(g, a, lower, upper, start, end, next, scratch, pivots, t); }
++        if defer { advance(g, a, lower, upper, start, end, next, scratch, pivots, t, &mut tuning); }
+         start = end;
+--- a/hpl.rt
++++ b/hpl.rt
+@@ -396,3 +396,4 @@
+     let next_size = if ahead != 0 { g.rows * nb } else { 0 };
+-    let scratch_size = if ahead != 0 { 8 * nb } else { 0 };
++    // Lookahead packs at most strip * nb doubles for the U12 update.
++    let scratch_size = if ahead != 0 { 32 * nb } else { 0 };
+     let next_ptr = unsafe { rh_alloc_f64(next_size) };
