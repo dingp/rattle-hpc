@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Rattle HPC fork to track the new scan of a vector turn.
 
 from RattleGenerated.Prelude use ThisTarget
 mod Gain {𝓁} ⦃this_target : ThisTarget⦄ where
@@ -32,6 +33,13 @@ wide-gain-loads_first = record {
               → is_store (row_of now.f.now now.t.now s) ≡ true
               → access (row_of now.f.now now.t.now u) ≡ some (a, n)
               → is_store (row_of now.f.now now.t.now u) ≡ true);
+}
+
+abbrev pub wide-gain-has_update : goal.wide-gain-has_update-given {0}
+wide-gain-has_update = record {
+  loop-row = λ now.
+      loops.Ranged now.row-initial (λ at. now.row-initial ≤ now.row-end → at ≤ now.row-end) now.row
+        λ row-at. Unit;
 }
 
 abbrev pub wide-gain-only_multiplies : goal.wide-gain-only_multiplies-given {0}

@@ -1,0 +1,159 @@
+base=3237c1496bb7566637d2bacf51c67d8c984d4e56
+f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  ../seed
+08c89b705e74d6d3ca148a7d28fe14d3f2a2a78ff2a1860391b24c2c4ea19f6a  ../check_vector.py
+5883e6a88f760b84638cb3c1859b60fef7df5c7d2ac42f6fa8e69afdf6278d0b  compiler/backend/codegen/optimizing/passes/vector/src/wide/gain.rt
+eaf86fba4e96b4579a568027c0c1c2f8241a190c25474f7e4a5b8aa0f1b7f35d  compiler/backend/codegen/optimizing/passes/vector/proofs/Invariants.antt
+436fba2e2a7b6006188426b83d6387bcadf1e87994478a7b7b6275d172e49f49  compiler/backend/codegen/optimizing/passes/vector/proofs/Invariants/Wide/Gain.antt
+Checking vector with 35 dependencies and 53 logic libraries
+Checking logic front_logic
+Checking interface core
+PASS interface core 0.7s
+Checking interface os
+PASS interface os 0.0s
+Checking interface access
+PASS interface access 0.0s
+Checking interface global
+PASS interface global 0.0s
+Checking interface alloc
+PASS interface alloc 0.1s
+Checking interface heap
+PASS interface heap 0.0s
+Checking interface std
+PASS interface std 0.6s
+Checking interface std_lemmas
+PASS interface std_lemmas 0.0s
+Checking interface machine
+PASS interface machine 0.0s
+Checking interface goal_lemmas
+PASS interface goal_lemmas 0.0s
+Checking interface ids
+PASS interface ids 0.0s
+Checking interface wide_run
+PASS interface wide_run 0.0s
+Checking interface wide_limits
+PASS interface wide_limits 0.0s
+Checking interface mid
+PASS interface mid 0.0s
+Checking interface bits_theory
+PASS interface bits_theory 0.0s
+Checking interface support
+PASS interface support 0.0s
+Checking interface lanes_theory
+PASS interface lanes_theory 0.0s
+Checking interface mid_func
+PASS interface mid_func 0.0s
+Checking interface mid_flow
+PASS interface mid_flow 0.0s
+Checking interface refusal
+PASS interface refusal 0.0s
+Checking interface lower_build
+PASS interface lower_build 0.0s
+Checking interface lower_theory
+PASS interface lower_theory 0.0s
+Checking interface lower_kit
+PASS interface lower_kit 0.0s
+Checking interface lower_ops
+PASS interface lower_ops 0.0s
+Checking interface simplify_theory
+PASS interface simplify_theory 0.0s
+Checking interface walk_theory
+PASS interface walk_theory 0.0s
+Checking interface walk_rules
+PASS interface walk_rules 0.0s
+Checking interface expand_theory
+PASS interface expand_theory 0.0s
+Checking interface limits
+PASS interface limits 0.0s
+Checking interface stack
+PASS interface stack 0.0s
+Checking interface shallow
+PASS interface shallow 0.0s
+Checking interface expand
+PASS interface expand 0.0s
+Checking interface lower_wordwise
+PASS interface lower_wordwise 0.0s
+Checking interface cells_theory
+PASS interface cells_theory 0.0s
+Checking interface vector_theory
+PASS interface vector_theory 0.0s
+PASS logic front_logic 6.5s
+Checking contracts core
+PASS contracts core 21.9s
+Checking contracts global
+Checking contracts os
+PASS contracts global 0.6s
+Checking contracts alloc
+PASS contracts os 1.1s
+Checking contracts access
+PASS contracts access 1.7s
+Checking contracts heap
+PASS contracts heap 1.2s
+PASS contracts alloc 4.7s
+Checking contracts std
+PASS contracts std 18.4s
+Checking contracts std_lemmas
+Checking contracts wide_run
+PASS contracts std_lemmas 0.5s
+Checking contracts machine
+Checking contracts goal_lemmas
+PASS contracts wide_run 0.6s
+Checking contracts cells_theory
+PASS contracts cells_theory 0.5s
+PASS contracts goal_lemmas 0.7s
+Checking contracts limits
+Checking contracts wide_limits
+Checking contracts refusal
+PASS contracts machine 0.9s
+Checking contracts bits_theory
+Checking contracts ids
+PASS contracts wide_limits 0.7s
+PASS contracts bits_theory 0.6s
+PASS contracts refusal 0.9s
+PASS contracts limits 1.1s
+Checking contracts stack
+PASS contracts ids 1.0s
+Checking contracts mid
+Checking contracts support
+PASS contracts stack 1.0s
+Checking contracts shallow
+PASS contracts support 1.0s
+PASS contracts mid 1.2s
+Checking contracts lower_theory
+Checking contracts lower_build
+Checking contracts simplify_theory
+Checking contracts lanes_theory
+PASS contracts shallow 1.0s
+PASS contracts lower_theory 0.8s
+Checking contracts lower_kit
+PASS contracts lower_build 0.8s
+PASS contracts simplify_theory 1.2s
+Checking contracts walk_theory
+PASS contracts lanes_theory 1.2s
+Checking contracts mid_func
+PASS contracts lower_kit 0.8s
+Checking contracts lower_ops
+PASS contracts lower_ops 0.8s
+Checking contracts lower_wordwise
+PASS contracts mid_func 1.3s
+Checking contracts mid_flow
+PASS contracts walk_theory 1.4s
+Checking contracts walk_rules
+PASS contracts lower_wordwise 0.7s
+PASS contracts walk_rules 1.2s
+Checking contracts expand_theory
+PASS contracts mid_flow 1.5s
+PASS contracts expand_theory 1.8s
+Checking contracts expand
+Checking contracts vector_theory
+PASS contracts vector_theory 1.4s
+PASS contracts expand 1.8s
+Saved the pinned dependencies
+Checking contracts vector
+PASS contracts vector 3.7s
+Checking theorem vector
+PASS theorem vector 15.1s
+Checking typing vector
+PASS typing vector 1.3s
+f715a3eeaf3aa5ce9f9203469439f675ee2e3971c747b43129a5efd72d724588 build/checked/vector.theorem
+9f40d5134e644067c5fb5ab7163854b1cb82ccd0c8b67bd70cd65b2b811f0267 build/checked/vector.typing
+VECTOR THEOREM AND TYPING PASS

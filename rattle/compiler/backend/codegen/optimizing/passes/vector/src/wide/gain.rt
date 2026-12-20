@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Rattle HPC fork for a build-time Zen 3 vectorization experiment.
 
 //! Whether a wide loop may gain, and from how many turns.
 
@@ -14,7 +15,7 @@ use crate::wide::laps::joins_tests;
 use crate::{Plan, hold, turn};
 use expand::turns::fills;
 use ids::Label;
-use machine::{FloatUn, Size, Width};
+use machine::{Float, FloatUn, Size, Width};
 use mid::{BinOp, Cond, FloatOp, Func, Inst};
 use mid_func::operand::{is_imm, same_start};
 
@@ -28,6 +29,30 @@ const MIN_PICK_TURNS: u64 = 4;
 
 /// A loop that laps takes shorter runs.
 const MIN_LONG_TURNS: u64 = 4;
+
+// hpc/build.sbatch enables this in a private source tree before hashing the compiler.
+const ZEN3: bool = false;
+
+/// A short double-precision row update can spend more on entry tests and the
+/// scalar remainder than it saves with a single vector. Keep divisions and
+/// square roots on the usual policy. This is a profitability hint only.
+fn has_update(f: &Func, t: &Turn) -> bool
+    requires { InTable f.now t.now }
+{
+    let mut product = false;
+    let mut sum = false;
+    let mut store = false;
+    for row in 0..t.len() {
+        match t.row(f, row) {
+            Inst::FloatBin { op: FloatOp::Div | FloatOp::Of { .. }, .. } => return false,
+            Inst::FloatBin { f: Float::F64, op: FloatOp::Mul, .. } => product = true,
+            Inst::FloatBin { f: Float::F64, op: FloatOp::Add | FloatOp::Sub, .. } => sum = true,
+            Inst::Store { .. } => store = true,
+            _ => {}
+        }
+    }
+    product && sum && store
+}
 
 /// A copy that holds cells needs a store.
 pub fn may_gain(f: &Func, t: &Turn, holds: bool) -> bool
@@ -175,6 +200,8 @@ pub fn least_wide_turns(
         MIN_PICK_TURNS
     } else if long {
         MIN_LONG_TURNS
+    } else if ZEN3 && works && way == 1 && has_update(f, t) {
+        2
     } else if works || way != 1 || !moves_once(f, t) {
         1
     } else {

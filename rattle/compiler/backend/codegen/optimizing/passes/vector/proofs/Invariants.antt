@@ -1,5 +1,6 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
+-- Modified by the Rattle HPC fork to expose the update scan's loop invariant.
 
 from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
@@ -90,8 +91,8 @@ pub from Rattle.vector.crate.invariants.Turn {𝓁} use
     turn-impl-Turn-writer_from, turn-is_plain
 pub from Rattle.vector.crate.invariants.Wide.Apart {𝓁} use wide-apart-require_apart
 pub from Rattle.vector.crate.invariants.Wide.Gain {𝓁} use
-    wide-gain-loads_first, wide-gain-moves_once, wide-gain-only_multiplies, wide-gain-pays_gathers,
-    wide-gain-shifts
+    wide-gain-has_update, wide-gain-loads_first, wide-gain-moves_once, wide-gain-only_multiplies,
+    wide-gain-pays_gathers, wide-gain-shifts
 pub from Rattle.vector.crate.invariants.Hold {𝓁} use
     hold-few_tests, hold-has_store, hold-impl-Cells-choose, hold-impl-Cells-fill,
     hold-impl-Cells-goes_to_register, hold-impl-Cells-is_sound, hold-impl-Cells-load_all,

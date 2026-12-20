@@ -1,0 +1,17 @@
+base=3237c1496bb7566637d2bacf51c67d8c984d4e56
+f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  ../seed
+08c89b705e74d6d3ca148a7d28fe14d3f2a2a78ff2a1860391b24c2c4ea19f6a  ../check_vector.py
+a27c9736d6a3e7c60ea3b5c42ede2c80ed9556c25a0d065563cd7c9b37384be5  compiler/backend/codegen/optimizing/passes/vector/src/wide/gain.rt
+eaf86fba4e96b4579a568027c0c1c2f8241a190c25474f7e4a5b8aa0f1b7f35d  compiler/backend/codegen/optimizing/passes/vector/proofs/Invariants.antt
+436fba2e2a7b6006188426b83d6387bcadf1e87994478a7b7b6275d172e49f49  compiler/backend/codegen/optimizing/passes/vector/proofs/Invariants/Wide/Gain.antt
+Checking vector with 35 dependencies and 53 logic libraries
+Restoring the pinned dependencies
+Checking contracts vector
+PASS contracts vector 3.7s
+Checking theorem vector
+PASS theorem vector 15.3s
+Checking typing vector
+PASS typing vector 1.3s
+b2568eccebf29ae7f4f8886ffbf14b164e28f879b965013db6a5e4606e5d5716 build/checked/vector.theorem
+f5444a0bea3a1ed3dde1dc4f4276e1285c2febc41fbb46b4f15b5e3272455abe build/checked/vector.typing
+VECTOR THEOREM AND TYPING PASS
